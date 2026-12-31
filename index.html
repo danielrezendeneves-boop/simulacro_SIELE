@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prueba de micrófono · Español</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f7;color:#173349;font:17px/1.45 system-ui,sans-serif}main{max-width:680px;margin:auto;padding:clamp(15px,4vw,34px)}header{display:flex;align-items:center;justify-content:space-between;color:#426277;font-weight:600;font-size:14px}h1{font-size:clamp(26px,5vw,34px);letter-spacing:-1px;margin:20px 0 5px}p{margin:6px 0 16px}section,article{background:white;border:1px solid #d6e1e6;border-radius:20px;padding:20px;margin:15px 0}label,small,footer,summary{font-size:14px;color:#466379}select,button{font:inherit;padding:13px;border:1px solid #bacdd8;border-radius:12px;background:white;color:inherit;width:100%;min-height:50px}select{margin:5px 0 16px}button{font-weight:600;cursor:pointer}button:disabled{opacity:.55;cursor:default}#go{background:#116b63;color:white;border:0}#go.live{background:#a93836}#status{font-size:21px;font-weight:650}#mic{font-size:15px;display:flex;align-items:center;gap:8px}#mic:before{content:'';width:10px;height:10px;border-radius:50%;background:#869aa5}#mic[data-state=on]:before{background:#0c9277}#mic[data-state=bad]:before{background:#ca4a37}.bar{height:12px;border-radius:6px;background:#e1ebef;overflow:hidden;margin:14px 0 6px}#level{height:100%;width:0;background:#129b83}#hint{min-height:48px;font-size:16px;margin-top:14px}#retry{margin-top:10px}audio{width:100%;margin:10px 0 0}article{padding:15px;margin:10px 0}article small{display:block}pre{font:13px/1.55 monospace;white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer;padding:10px 0}footer{margin:14px 0}.row{display:flex;align-items:center;justify-content:space-between;gap:12px}#clock{font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}#reset{font-size:14px;width:auto;min-height:40px;padding:8px 14px}#hint,#status{overflow-wrap:anywhere}
+</style></head><body><main>
+<header>ESPAÑOL · PRUEBA DE AUDIO<button id="reset">Reiniciar</button></header>
+<h1>Del audio al micrófono</h1>
+<p>Probá una grabación corta y después respondé tres preguntas sin tocar el micrófono de Safari.</p>
+<section>
+<label for="voices">Voz de las preguntas</label><select id="voices"></select>
+<div class="row"><div id="status" role="status">Comprobación inicial</div><span id="clock"></span></div>
+<div class="bar" aria-hidden="true"><div id="level"></div></div>
+<div id="mic">Micrófono apagado</div>
+<p id="hint">Grabá una frase de prueba y escuchala antes de empezar. Si Safari pide permiso, tocá «Permitir».</p>
+<button id="go">Probar micrófono · 5 s</button>
+<button id="retry" hidden>Repetir</button>
+</section>
+<div id="results"></div>
+<details id="details"><summary>Ver diagnóstico técnico</summary><pre id="log"></pre></details>
+<footer>Las grabaciones quedan en esta pestaña. Al reiniciar o recargar se borran. El sitio no sube tus respuestas.</footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),go=$('go'),retry=$('retry'),menu=$('voices'),ss=window.speechSynthesis;
+const qs=['¿Qué suele hacer por la mañana antes de salir de casa?','¿Qué hizo ayer por la tarde?','Si pudiera viajar este fin de semana, ¿adónde iría y por qué?'];
+let voices=[],ctx,track,stream,rec,src,meter,utter,timer,watch,frame,serial=0,step=0,locked=false,chosen='',wave=false,problems=0;
+const log=t=>{$('log').textContent+=new Date().toLocaleTimeString()+' · '+t+'\n'};
+const show=(title,hint)=>{$('status').textContent=title;$('hint').textContent=hint};
+const mic=(text,state='')=>{$('mic').textContent=text;$('mic').dataset.state=state};
+const label=()=>step?'Pregunta '+step+' de 3':'Prueba inicial';
+function scan(){
+ if(locked)return;
+ voices=(ss?.getVoices()||[]).filter(v=>/^es(?:[-_]|$)/i.test(v.lang)).sort((a,b)=>Number(/paulina/i.test(b.name))-Number(/paulina/i.test(a.name)));
+ menu.replaceChildren(...voices.map((v,i)=>new Option(v.name+' · '+v.lang,String(i))));
+ if(!voices.length)menu.add(new Option('Español del dispositivo',''));
+ const pos=voices.findIndex(v=>v.voiceURI===chosen);if(pos>=0)menu.selectedIndex=pos;
+}
+menu.onchange=()=>{chosen=voices[menu.selectedIndex]?.voiceURI||''};
+scan();ss?.addEventListener('voiceschanged',scan);setTimeout(scan,700);
+function button(text,fn,extra,other){
+ go.classList.remove('live');go.textContent=text;go.disabled=!fn;go.onclick=fn||null;
+ retry.hidden=!extra;retry.textContent=extra||'';retry.onclick=other||null;
+}
+function release(){
+ clearInterval(timer);clearTimeout(watch);cancelAnimationFrame(frame);
+ if(rec){rec.onstop=rec.onerror=rec.ondataavailable=null;try{if(rec.state!=='inactive')rec.stop()}catch{}rec=null}
+ if(track)track.onmute=track.onunmute=track.onended=null;
+ stream?.getTracks().forEach(t=>t.stop());stream=track=null;
+ src?.disconnect();meter?.disconnect();src=meter=null;
+ $('level').style.width='0';$('clock').textContent='';mic('Micrófono apagado');
+}
+function fail(id,why,voiceError=false){
+ if(id!==serial)return;
+ ++serial;release();$('results').inert=false;if(utter){utter=null;ss.cancel()}locked=false;menu.disabled=false;
+ log(label()+' · '+why);$('details').open=true;
+ show(voiceError?'No se oyó la pregunta':'No se pudo grabar',why);
+ mic('Micrófono apagado','bad');
+ button(voiceError?'Repetir pregunta':'Reintentar micrófono',()=>start(!voiceError),step&&!voiceError?'Volver a escuchar la pregunta':'',()=>start(false));
+}
+function wake(){
+ try{ctx??=new (window.AudioContext||window.webkitAudioContext)();if(ctx.state!=='running')ctx.resume().catch(()=>{})}catch{}
+}
+function start(direct){
+ const id=++serial;release();locked=true;menu.disabled=true;wake();
+ document.querySelectorAll('audio').forEach(a=>a.pause());
+ $('results').inert=true;button('Preparando…',null);
+ if(!step||direct)return capture(id,0);
+ show(label(),'Escuchá la pregunta. Esperá a que aparezca «Grabando» para responder.');
+ mic('Micrófono apagado durante la lectura');button('Escuchando…',null);
+ try{
+  const u=utter=new SpeechSynthesisUtterance(qs[step-1]),v=voices[menu.selectedIndex];
+  if(v)u.voice=v;u.lang=v?.lang||'es-ES';
+  log(label()+' · lectura con '+(v?.name||u.lang));
+  u.onend=()=>{if(id!==serial||utter!==u)return;utter=null;clearTimeout(watch);log('Fin de lectura');capture(id,0)};
+  u.onerror=e=>{if(utter===u)fail(id,'Error de voz: '+e.error,true)};
+  watch=setTimeout(()=>fail(id,'La voz no terminó a tiempo.',true),20000);ss.speak(u)
+ }catch(e){fail(id,e.message,true)}
+}
+async function capture(id,attempt){
+ if(id!==serial)return;
+ const since=performance.now();
+ show(label(),'Activando el micrófono. Si aparece un aviso, permití el acceso.');button('Activando…',null);
+ mic('Esperando al micrófono');log('Solicitud de micrófono '+(attempt+1));
+ try{
+  const fresh=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(id!==serial){fresh.getTracks().forEach(t=>t.stop());return}
+  stream=fresh;track=fresh.getAudioTracks()[0];
+  if(!track||track.readyState!=='live')throw Error('No hay una entrada de audio activa.');
+  if(track.muted){
+   mic('Silenciado · esperando reactivación','bad');log('Entrada silenciada');
+   for(let n=0;n<25&&track?.muted&&id===serial;n++)await new Promise(r=>setTimeout(r,100));
+   if(id!==serial)return;
+   if(track.muted||track.readyState!=='live')throw Error('El micrófono sigue silenciado.');
+  }
+  const r=rec=new MediaRecorder(stream),chunks=[];let peak=0,stopped=false,interrupted=false;
+  log('Entrada activa en '+Math.round(performance.now()-since)+' ms · '+r.mimeType);
+  track.onmute=()=>{interrupted=true;mic('Micrófono silenciado','bad');log('Silenciado durante la respuesta')};
+  track.onunmute=()=>{mic('Micrófono activo','on');log('Entrada recuperada')};
+  track.onended=()=>fail(id,'El micrófono se desconectó.');
+  wake();wave=false;
+  try{
+   meter=ctx.createAnalyser();meter.fftSize=1024;src=ctx.createMediaStreamSource(stream);src.connect(meter);
+   const data=new Float32Array(meter.fftSize);
+   function draw(){
+    if(id!==serial||stopped)return;
+    if(ctx.state==='running'){
+     wave=true;meter.getFloatTimeDomainData(data);let sum=0;for(const x of data)sum+=x*x;
+     const rms=Math.sqrt(sum/data.length);peak=Math.max(peak,rms);
+     $('level').style.width=Math.min(100,Math.sqrt(rms)*260)+'%';
+    }
+    frame=requestAnimationFrame(draw)
+   }draw()
+  }catch{log('Medidor no disponible')}
+  const duration=step?10:5;let begin;
+  function stop(){
+   if(id!==serial||stopped)return;stopped=true;clearInterval(timer);button('Guardando…',null);
+   watch=setTimeout(()=>fail(id,'El navegador no terminó de guardar el audio.'),5000);
+   try{r.stop()}catch(e){fail(id,e.message)}
+  }
+  r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+  r.onerror=e=>fail(id,e.error?.name||'Error de grabación');
+  r.onstop=()=>{
+   if(id!==serial)return;
+   if(!chunks.length)return fail(id,'Safari devolvió un archivo vacío. Podés reintentar esta misma respuesta.');
+   const blob=new Blob(chunks,{type:chunks[0].type||r.mimeType}),sec=(performance.now()-begin)/1000;
+   const weak=wave&&peak<0.001,check=weak||interrupted||!stopped;
+   log(label()+' · '+blob.size+' bytes · '+(wave?'pico RMS '+peak.toFixed(4):'sin medidor'));
+   ++serial;release();locked=false;menu.disabled=false;$('results').inert=false;
+   const key='result'+step;let card=$(key);
+   if(!card){card=document.createElement('article');card.id=key;$('results').prepend(card)}
+   if(card.firstChild)URL.revokeObjectURL(card.querySelector('audio').src);
+   const name=document.createElement('strong'),info=document.createElement('small'),audio=document.createElement('audio');
+   name.textContent=label();info.textContent=sec.toFixed(1)+' s · '+Math.ceil(blob.size/1024)+' KB · '+(weak?'Señal muy baja':check?'Revisá el audio':wave?'Se detectó sonido':'Comprobá la reproducción');
+   audio.controls=true;audio.playsInline=true;audio.src=URL.createObjectURL(blob);audio.onerror=()=>{info.textContent='No se pudo reproducir el archivo.'};
+   card.replaceChildren(name,info,audio);
+   const next=()=>{if(check)problems++;step++;start(false)};
+   if(step===3){
+    show('Prueba terminada',check||problems?'Revisá las grabaciones y el diagnóstico.':'Escuchá las tres respuestas y comprobá si se oye tu voz desde el principio.');
+    button('Repetir tercera pregunta',()=>start(false))
+   }else{
+    show(check?'Comprobá la grabación':'Audio guardado',check?'La señal fue débil o se interrumpió. Escuchá el audio antes de continuar.':'Escuchá tu grabación y continuá cuando estés listo.');
+    button(step?'Escuchar pregunta '+(step+1):'Empezar las 3 preguntas',next,step?'Repetir esta pregunta':'Repetir prueba',()=>start(!step))
+   }
+  };
+  r.start();begin=performance.now();mic('Micrófono activo','on');show('Grabando · '+label(),'Hablá ahora. La grabación se detendrá sola o podés finalizarla antes.');
+  button('Finalizar grabación',stop);go.classList.add('live');
+  function update(){const left=duration-(performance.now()-begin)/1000;$('clock').textContent=Math.max(0,Math.ceil(left))+' s';if(left<=0)stop()}
+  timer=setInterval(update,100);update()
+ }catch(e){
+  if(id!==serial)return;
+  release();log(e.name+' · '+e.message);
+  if(!attempt&&e.name!=='NotAllowedError'){watch=setTimeout(()=>capture(id,1),400);return}
+  fail(id,e.name==='NotAllowedError'?'Safari no concedió acceso. Revisá el permiso del sitio y volvé a intentarlo.':e.message)
+ }
+}
+$('reset').onclick=()=>{if(confirm('¿Reiniciar y borrar los audios de esta prueba?'))location.reload()};
+window.addEventListener('pagehide',()=>{++serial;release();if(utter)ss.cancel()});
+if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder||!ss){
+ show('Abrí la página en Safari','Usá el enlace HTTPS de GitHub Pages. La vista previa del archivo puede impedir la grabación.');go.disabled=true
+}else go.onclick=()=>start(true);
+</script></body></html>
